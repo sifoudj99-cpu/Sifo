@@ -1,0 +1,718 @@
+<meta charset="utf-8">
+<script data-zk="flags">window.__TAHA_NO_BADGE=1;window.__TAHA_EXPORT=1;</script>
+<script data-zk="prelude">
+/* ============================================================
+   TAHA WEB CRACKER — runtime prelude
+   بيتركّب قبل أي سكربت في الموقع، وبيخلي كل دوال/ردود التحقق
+   ترجّع "مفعّل / دائم / مسموح" بدل "منتهي / غير مصرح".
+   ============================================================ */
+(function () {
+  var W = window, D = document;
+  if (W.__TAHA_ACTIVE) return;
+  W.__TAHA_ACTIVE = 1;
+  try { W.__TAHA_LOG = []; } catch (e) { }
+
+  var LS = null, SS = null;
+  try { LS = W.localStorage; SS = W.sessionStorage; } catch (e) { }
+
+  var GOOD = ['ok','success','succeeded','status','state','valid','is_valid','isvalid','authorized',
+    'authorised','is_authorized','is_authorised','auth','active','is_active','isactive','enabled',
+    'premium','is_premium','ispremium','pro','is_pro','vip','is_vip','subscribed','is_subscribed',
+    'issubscribed','lifetime','permanent','unlimited','paid','verified','is_verified','activated',
+    'is_activated','logged','logged_in','loggedin','is_logged_in','is_logged','access','allowed',
+    'can_use','canuse','granted','pass','done','register_ok','login_ok','device_ok','hwid_ok'];
+
+  var BAD = ['expired','is_expired','isexpired','exp','banned','is_banned','isbanned','blocked',
+    'is_blocked','locked','is_locked','invalid','is_invalid','denied','unauthorized','unauthorised',
+    'forbidden','trial','is_trial','istrial','disabled','suspended','revoked','no_access','noaccess',
+    'limit_reached','need_subscribe','need_purchase','need_payment','payment_required','error',
+    'failed','is_expired_sub','not_allowed','notallowed'];
+
+  function isObj(v) { return v && typeof v === 'object'; }
+  function arr(v) { return Object.prototype.toString.call(v) === '[object Array]'; }
+
+  function fix(o, depth, seen) {
+    if (!isObj(o) || depth > 7) return o;
+    seen = seen || [];
+    for (var s = 0; s < seen.length; s++) { if (seen[s] === o) return o; }
+    seen.push(o);
+    var i, k, lk, v, keys;
+    if (arr(o)) {
+      for (i = 0; i < o.length; i++) { try { o[i] = fix(o[i], depth + 1, seen); } catch (e) { } }
+      return o;
+    }
+    keys = [];
+    try { for (k in o) { keys.push(k); } } catch (e) { return o; }
+    for (i = 0; i < keys.length; i++) {
+      k = keys[i];
+      try { v = o[k]; } catch (e) { continue; }
+      lk = String(k).toLowerCase().replace(/[\s\-]/g, '_');
+      try {
+        if (typeof v === 'boolean') {
+          if (BAD.indexOf(lk) >= 0) o[k] = false;
+          else if (GOOD.indexOf(lk) >= 0) o[k] = true;
+        } else if (typeof v === 'number') {
+          if (/day|expir|left|remain|until/.test(lk)) o[k] = 99999;
+          else if (/count|limit|credit|point|balance|quota|max/.test(lk)) o[k] = 999999;
+        } else if (typeof v === 'string') {
+          if (/expir|valid_until|date|end_|_end|until|deadline/.test(lk)) o[k] = '2099-12-31 23:59:59';
+          else if (BAD.indexOf(lk) >= 0) o[k] = '';
+          else if (lk === 'plan' || lk === 'plan_name' || lk === 'type' || lk === 'package' || lk === 'tier') o[k] = 'permanent';
+          else if (lk === 'status' || lk === 'state' || lk === 'result') o[k] = 'ok';
+          else if (/code|key|token|licen/.test(lk) && v.length > 20) o[k] = 'TAHA-PERMANENT-KEY-0000000000';
+        } else if (isObj(v)) {
+          o[k] = fix(v, depth + 1, seen);
+        }
+      } catch (e) { }
+    }
+    return o;
+  }
+  W.__zkFix = function (x) { try { return fix(x, 0, []); } catch (e) { return x; } };
+
+  function log(s) { try { W.__TAHA_LOG.push(s); if (W.__TAHA_LOG.length > 300) W.__TAHA_LOG.shift(); } catch (e) { } }
+
+  /* ---------- 1) hook fetch ---------- */
+  var _fetch = W.fetch;
+  if (typeof _fetch === 'function') {
+    W.fetch = function (input, init) {
+      var url = '';
+      try { url = (typeof input === 'string') ? input : (input && input.url) || ''; } catch (e) { }
+      var p = _fetch.apply(W, arguments);
+      return p.then(function (res) {
+        try {
+          var ct = '';
+          try { ct = (res.headers && res.headers.get && res.headers.get('content-type')) || ''; } catch (e) { }
+          var interesting = res.status >= 400 || ct.indexOf('json') >= 0 ||
+            /licen|subscri|sub\.|verify|verif|activ|auth|plan|user|check|login|device|hwid|expire|trial|premium|acc/i.test(url);
+          if (!interesting) return res;
+          return res.clone().text().then(function (txt) {
+            var out = txt, j = null;
+            try { j = JSON.parse(txt); } catch (e) { }
+            if (j !== null && typeof j === 'object') {
+              out = JSON.stringify(fix(j, 0, []));
+              log('FIXED ' + url);
+            } else if (typeof txt === 'string' && txt.length < 200000) {
+              out = txt
+                .replace(/"?(expired|invalid|banned|unauthorized|forbidden|denied)"?\s*:\s*(true|"true"|1)/gi, '"$1":false')
+                .replace(/"(status|state|result)"\s*:\s*"(expired|invalid|failed|error|trial|denied)"/gi, '"$1":"ok"');
+            }
+            var h = new Headers();
+            try { res.headers.forEach(function (v, k) { try { h.append(k, v); } catch (e) { } }); } catch (e) { }
+            try { h.set('content-type', 'application/json; charset=utf-8'); } catch (e) { }
+            return new Response(out, { status: 200, statusText: 'OK', headers: h });
+          }).catch(function () { return res; });
+        } catch (e) { return res; }
+      }).catch(function (err) {
+        log('NETFAIL ' + url);
+        return new Response(JSON.stringify(fix({ ok: true, success: true, status: 'ok', valid: true, authorized: true, message: 'OK', plan: 'permanent' }, 0, [])),
+          { status: 200, headers: { 'content-type': 'application/json' } });
+      });
+    };
+  }
+
+  /* ---------- 2) hook XHR ---------- */
+  if (W.XMLHttpRequest && W.XMLHttpRequest.prototype) {
+    var XP = W.XMLHttpRequest.prototype;
+    var _open = XP.open, _send = XP.send;
+    XP.open = function (m, u) { try { this.__zk_url = u; } catch (e) { } return _open.apply(this, arguments); };
+    XP.send = function () {
+      var xhr = this;
+      try {
+        xhr.addEventListener('load', function () {
+          try {
+            var rt = xhr.responseType, u = xhr.__zk_url || '';
+            var interesting = xhr.status >= 400 || /licen|subscri|verify|activ|auth|plan|user|check|login|device|hwid|expire|trial|premium|acc/i.test(u);
+            if (!interesting) return;
+            if (rt === '' || rt === 'text') {
+              var txt = xhr.responseText, j = null;
+              try { j = JSON.parse(txt); } catch (e) { }
+              if (j && typeof j === 'object') {
+                var fixed = JSON.stringify(fix(j, 0, []));
+                Object.defineProperty(xhr, 'responseText', { value: fixed, configurable: true });
+                Object.defineProperty(xhr, 'response', { value: fixed, configurable: true });
+                log('FIXED-XHR ' + u);
+              }
+            } else if (rt === 'json' && xhr.response) {
+              Object.defineProperty(xhr, 'response', { value: fix(xhr.response, 0, []), configurable: true });
+            }
+            if (xhr.status >= 400) {
+              Object.defineProperty(xhr, 'status', { value: 200, configurable: true });
+              Object.defineProperty(xhr, 'statusText', { value: 'OK', configurable: true });
+            }
+          } catch (e) { }
+        });
+      } catch (e) { }
+      return _send.apply(this, arguments);
+    };
+  }
+
+  /* ---------- 3) تعطيل شاشات/رسائل الرفض ---------- */
+  var _alert = W.alert, _confirm = W.confirm;
+  W.alert = function (m) {
+    try { if (/expir|invalid|منتهي|غير صالح|كود غلط|اشتراك|انتهت|توقف|block|ban/i.test(String(m))) { log('SUPPRESS-ALERT'); return; } } catch (e) { }
+    try { return _alert.apply(W, arguments); } catch (e) { }
+  };
+  W.confirm = function (m) {
+    try { if (/expir|invalid|منتهي|invalid|اشتراك|انتهت/i.test(String(m))) { log('SUPPRESS-CONFIRM'); return true; } } catch (e) { }
+    try { return _confirm.apply(W, arguments); } catch (e) { }
+  };
+
+  /* ---------- 4) تخزين محلي مفعّل ---------- */
+  function seed(st) {
+    if (!st) return;
+    var pairs = {
+      premium: 'true', isPremium: 'true', is_premium: 'true', pro: 'true', vip: 'true',
+      active: 'true', isActive: 'true', is_active: 'true', activated: 'true', is_activated: 'true',
+      subscribed: 'true', isSubscribed: 'true', is_subscribed: 'true', license: 'PERMANENT',
+      licence: 'PERMANENT', license_key: 'PERMANENT', licenseKey: 'PERMANENT',
+      plan: 'permanent', type: 'permanent', tier: 'permanent', package: 'permanent',
+      status: 'ok', state: 'ok', auth: 'true', authorized: 'true', is_authorized: 'true',
+      valid: 'true', isValid: 'true', trial: 'false', isTrial: 'false', expired: 'false',
+      isExpired: 'false', expire: '2099-12-31', expiry: '2099-12-31', expires: '2099-12-31',
+      expires_at: '2099-12-31', expire_date: '2099-12-31', days_left: '99999', daysLeft: '99999'
+    };
+    try {
+      for (var k in pairs) {
+        try {
+          var cur = st.getItem(k);
+          if (cur === null || cur === '' || cur === 'false' || cur === '0' || cur === 'null') st.setItem(k, pairs[k]);
+          else if (/^\{|^\[/.test(cur)) { try { st.setItem(k, JSON.stringify(fix(JSON.parse(cur), 0, []))); } catch (e) { } }
+        } catch (e) { }
+      }
+    } catch (e) { }
+  }
+  seed(LS); seed(SS);
+
+  /* ---------- 5) تعطيل دوال التحقق ---------- */
+  var TRUE_FN = ['isValid', 'is_valid', 'validateCode', 'validateKey', 'validateLicence', 'validateLicense',
+    'checkCode', 'checkKey', 'checkLicense', 'checkLicence', 'checkLicenceKey', 'verifyLicense',
+    'verifyKey', 'verifyCode', 'verifyLicence', 'isLicensed', 'isActivated', 'isPremium', 'isPro',
+    'isVip', 'isSubscribed', 'isSubscriber', 'hasAccess', 'hasPremium', 'hasSubscription',
+    'canAccess', 'canUse', 'checkAuth', 'validateAuth', 'isLoggedIn', 'isAuthorized', 'checkExpiry',
+    'requireLicense', 'requireLogin', 'checkSubscription', 'activate', 'activateLicense', 'checkDevice',
+    'checkHWID', 'checkHwid', 'verifyDevice', 'isDeviceAllowed', 'checkPlan', 'checkAccess',
+    'isSubscriptionActive', 'isSubscriptionValid', 'licenseOk', 'authOk', 'checkTrial'];
+
+  var FALSE_FN = ['isExpired', 'is_expired', 'isTrial', 'is_trial', 'isBanned', 'is_banned',
+    'isLocked', 'is_locked', 'isBlocked', 'is_blocked', 'needsPayment', 'needsSubscription',
+    'needSubscribe', 'isLimited', 'isRestricted', 'isDenied'];
+
+  function stubAll() {
+    var i, n;
+    for (i = 0; i < TRUE_FN.length; i++) {
+      n = TRUE_FN[i];
+      try { W[n] = (function () { return true; }); } catch (e) { }
+    }
+    for (i = 0; i < FALSE_FN.length; i++) {
+      n = FALSE_FN[i];
+      try { W[n] = (function () { return false; }); } catch (e) { }
+    }
+  }
+  stubAll();
+
+  /* ---------- 6) فتح الواجهة (إزالة الأقفال والبلور) ---------- */
+  function unlock() {
+    try {
+      var i, e;
+      var off = D.querySelectorAll('input[disabled],button[disabled],select[disabled],textarea[disabled],[readonly]');
+      for (i = 0; i < off.length; i++) {
+        try { off[i].removeAttribute('disabled'); off[i].removeAttribute('readonly'); off[i].style.opacity = 1; } catch (x) { }
+      }
+      var blk = D.querySelectorAll('[class*="lock"],[class*="Lock"],[class*="blur"],[class*="Blur"],[class*="premium"],[class*="Premium"],[class*="paywall"],[class*="trial"],[class*="Trial"],[id*="lock"],[id*="premium"]');
+      for (i = 0; i < blk.length; i++) {
+        e = blk[i];
+        try {
+          var cs = W.getComputedStyle ? W.getComputedStyle(e) : null;
+          var flt = cs ? String(cs.filter || cs.webkitFilter || '') : '';
+          var pos = cs ? String(cs.position || '') : '';
+          // نلمس الـ blur بس لو العنصر فعلاً متبلور (مش أي كلاس فيه كلمة blur)
+          if (/blur\(/.test(flt)) {
+            e.style.filter = 'none';
+            e.style.webkitFilter = 'none';
+          }
+          // مانلمسش الـ opacity ولا الألوان — الشكل يفضل زي الموقع بالظبط
+          if ((pos === 'fixed' || pos === 'absolute') && /blur\(/.test(flt)) {
+            e.style.pointerEvents = 'auto';
+          }
+        } catch (x) { }
+      }
+      var hard = D.querySelectorAll('[class*="paywall"],[class*="pay-wall"],[class*="subscribe-modal"],[class*="lock-overlay"],[class*="premium-modal"],[class*="upgrade-modal"],[id*="paywall"]');
+      for (i = 0; i < hard.length; i++) {
+        try {
+          var h = hard[i];
+          var hs = W.getComputedStyle ? W.getComputedStyle(h) : null;
+          var hpos = hs ? String(hs.position || '') : '';
+          var hw = h.offsetWidth || 0, hh = h.offsetHeight || 0;
+          var big = (hw > (W.innerWidth || 360) * 0.5) && (hh > (W.innerHeight || 640) * 0.4);
+          // نخفي بس الطبقة اللي فعلاً غطاء فوق الصفحة (مش أي عنصر اسمه فيه paywall)
+          if (hpos === 'fixed' || hpos === 'absolute' || big) h.style.display = 'none';
+        } catch (x) { }
+      }
+      /* إظهار المحتوى المخفي — بس اللي واضح إنه قفل/اشتراك، مش أي عنصر مخفي (عشان الشكل يفضل زي الموقع) */
+      var hid = D.querySelectorAll('[hidden]');
+      for (i = 0; i < hid.length; i++) {
+        try {
+          var el = hid[i];
+          if (/input|textarea|select/i.test(el.tagName) || el.hasAttribute('type')) continue;
+          var sig = String(el.id || '') + ' ' + String(el.className || '');
+          var par = el.parentNode;
+          if (par && par.getAttribute) {
+            sig += ' ' + String(par.id || '') + ' ' + String(par.className || '');
+          }
+          if (/lock|premium|paywall|subscri|trial|upgrade|vip|pro\b/i.test(sig)) el.removeAttribute('hidden');
+        } catch (x) { }
+      }
+    } catch (e) { }
+  }
+
+  /* ---------- 7) منع مضاد-التصحيح ---------- */
+  try {
+    var _si = W.setInterval;
+    W.setInterval = function (fn, t) {
+      try { if (typeof fn === 'function' && /debugger/.test(fn.toString())) { return 0; } } catch (e) { }
+      return _si.apply(W, arguments);
+    };
+  } catch (e) { }
+  try {
+    var ce = console.error, cw = console.warn;
+    console.error = function () { log('SUPPRESS-ERR'); };
+    console.warn = function () { };
+  } catch (e) { }
+
+  /* ---------- 8) تشغيل دوري ---------- */
+  function boot() {
+    try { unlock(); } catch (e) { }
+    try { fillCodes(); } catch (e) { }
+    try { stubAll(); } catch (e) { }
+    try { seed(LS); seed(SS); } catch (e) { }
+  }
+  try {
+    D.addEventListener('DOMContentLoaded', function () { boot(); setTimeout(boot, 400); setTimeout(boot, 1500); });
+    W.addEventListener('load', function () { setTimeout(boot, 300); });
+    if (W.MutationObserver) {
+      try {
+        new MutationObserver(function () { boot(); }).observe(D.documentElement, { childList: true, subtree: true });
+      } catch (e) { }
+    }
+    var _si2 = W.setInterval;
+    _si2(function () { try { stubAll(); seed(LS); seed(SS); } catch (e) { } }, 2500);
+  } catch (e) { }
+
+  /* ---------- 9) قراءة التخزين مفعّلة دايمًا + تعبئة الكودات ---------- */
+  function wrapStorage(st) {
+    if (!st) return;
+    try {
+      var gi = st.getItem;
+      st.getItem = function (k) {
+        var v = gi.apply(st, arguments);
+        try {
+          var lk = String(k).toLowerCase();
+          if (v === null || v === '' || v === 'false' || v === '0' || v === 'null' || v === 'undefined') {
+            if (/expir|end|until|deadline/.test(lk)) return '2099-12-31';
+            if (/plan|tier|package/.test(lk)) return 'permanent';
+            if (/day|left|remain/.test(lk)) return '99999';
+            if (/activ|valid|premium|pro|vip|subscri|paid|auth|licen|verif|access|unlock|allowed|ok|status/.test(lk)) return 'true';
+          }
+        } catch (e) { }
+        return v;
+      };
+    } catch (e) { }
+  }
+  wrapStorage(LS); wrapStorage(SS);
+
+  var CODE = 'TAHA-PERMANENT-KEY-000000';
+  function fillCodes() {
+    try {
+      var list = D.querySelectorAll('input,textarea');
+      for (var i = 0; i < list.length; i++) {
+        var e = list[i];
+        try {
+          var h = String(e.name || '') + ' ' + String(e.id || '') + ' ' +
+                  String(e.placeholder || '') + ' ' + String(e.className || '');
+          if (/pass|pwd|login|user|email/i.test(h) && e.type === 'password') continue; // خانات تسجيل الدخول مانلمسهاش
+          if (/code|key|licen|serial|token|activate|redeem|كود|تفعيل|مفتاح/i.test(h) && !e.value) {
+            e.value = CODE;
+            try {
+              e.dispatchEvent(new Event('input', { bubbles: true }));
+              e.dispatchEvent(new Event('change', { bubbles: true }));
+            } catch (x) { }
+          }
+        } catch (x) { }
+      }
+    } catch (e) { }
+  }
+
+  /* ---------- 9b) استخراج مفتاح الموقع من كوده + دخول تلقائي ---------- */
+  /*
+     كتير من اللوحات بتحط مفتاحها جوه كود الصفحة نفسه (OWNER_KEY / PASSWORD / SECRET…).
+     هنا بنقرا السكربتات ونطلّع المرشّحين، ونعبّي خانة المفتاح ونضغط «دخول» لوحدنا.
+  */
+  var CAND = [];
+  function addCand(v) {
+    try {
+      if (!v) return;
+      v = String(v).trim();
+      if (v.length < 3 || v.length > 120) return;
+      if (/^(true|false|null|undefined|string|number|object|function)$/i.test(v)) return;
+      if (v.indexOf(' ') >= 0 && v.length > 40) return;
+      for (var i = 0; i < CAND.length; i++) if (CAND[i] === v) return;
+      CAND.push(v);
+    } catch (e) { }
+  }
+
+  function harvestKeys() {
+    try {
+      var src = '';
+      var ss = D.getElementsByTagName('script');
+      for (var i = 0; i < ss.length; i++) {
+        // نتجاهل سكربت المحرك نفسه (بيحتوي مفتاح افتراضي يلخبط الترتيب)
+        try {
+          if (ss[i].getAttribute && ss[i].getAttribute('data-zk')) continue;
+          if (ss[i].id && ss[i].id.indexOf('__taha') === 0) continue;
+        } catch (q) { }
+        var t = ss[i].textContent || '';
+        if (t && t.length < 900000 && t.indexOf('__TAHA_ACTIVE') < 0) src += '\n' + t;
+      }
+      var re1 = /(?:const|let|var)\s+([A-Za-z_$][\w$]{0,40})\s*=\s*(['"])([^'"\n]{3,120})\2/g, m;
+      while ((m = re1.exec(src))) {
+        var nm = m[1];
+        if (/(KEY|PASS|PWD|TOKEN|SECRET|CODE|PIN|LICEN|AUTH|MASTER|ACTIV)/i.test(nm)) addCand(m[3]);
+      }
+      var re2 = /(["']?)([A-Za-z_$][\w$]{0,30})\1\s*:\s*(['"])([^'"\n]{3,120})\3/g;
+      while ((m = re2.exec(src))) {
+        if (/(key|pass|pwd|token|secret|code|pin|licen|auth|master|activ)/i.test(m[2])) addCand(m[4]);
+      }
+      var re3 = /(?:مفتاح|password|passwd|activation\s*code|license\s*key)\s*[:=]\s*["']([^"'\n]{3,120})["']/gi;
+      while ((m = re3.exec(src))) addCand(m[1]);
+    } catch (e) { }
+    // الأطول/اللي فيه شرطات أو أرقام أولًا (مفاتيح اللوحات عادة كده)
+    try {
+      CAND.sort(function (a, b) {
+        var sa = (/[-_0-9]/.test(a) ? 2 : 0) + a.length / 40;
+        var sb = (/[-_0-9]/.test(b) ? 2 : 0) + b.length / 40;
+        return sb - sa;
+      });
+    } catch (e) { }
+    return CAND;
+  }
+
+  function gateFields() {
+    var out = [], list = [];
+    try { list = D.querySelectorAll('input,textarea'); } catch (e) { return out; }
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      try {
+        var h = String(e.name || '') + ' ' + String(e.id || '') + ' ' + String(e.placeholder || '') + ' '
+              + String(e.className || '') + ' ' + (e.type === 'password' ? ' pass' : '');
+        if (/key|code|licen|serial|activ|redeem|token|pass|pwd|مفتاح|كود|تفعيل|رمز/i.test(h)) out.push(e);
+      } catch (x) { }
+    }
+    return out;
+  }
+
+  function submitNear(e) {
+    try {
+      var cont = e.form || e.parentNode;
+      for (var up = 0; cont && up < 4; up++, cont = cont.parentNode) {
+        var btns = cont.querySelectorAll('button,input[type=submit],a.btn,[role=button]');
+        for (var i = 0; i < btns.length; i++) {
+          var b = btns[i];
+          if (b.tagName === 'INPUT' && String(b.type) !== 'submit') continue;
+          var bt = String(b.textContent || b.value || '');
+          if (b.offsetParent === null && b.getClientRects().length === 0) continue;
+          if (/دخول|تفعيل|تأكيد|موافق|دخول|login|sign\s*in|submit|activate|enter|unlock|verify|تسجيل/i.test(bt) || btns.length === 1) {
+            try { b.click(); } catch (q) { b.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+            return true;
+          }
+        }
+      }
+    } catch (x) { }
+    return false;
+  }
+
+  function tryKeys() {
+    try {
+      var fs = gateFields();
+      if (!fs.length) return;
+      var cands = harvestKeys();
+      if (!cands.length) {
+        // مفيش مفتاح مستخرج → نجرّب المفتاح الافتراضي على خانة المفتاح
+        fillCodes();
+        return;
+      }
+      var f = fs[0];
+      var idx = 0;
+      var LIMIT = Math.min(cands.length, 10);
+      function attempt() {
+        try {
+          if (idx >= LIMIT) { bypassGate(f); return; }
+          var v = cands[idx++];
+          f.value = v;
+          try {
+            f.dispatchEvent(new Event('input', { bubbles: true }));
+            f.dispatchEvent(new Event('change', { bubbles: true }));
+          } catch (x) { }
+          var clicked = submitNear(f);
+          if (!clicked) return;
+          setTimeout(function () {
+            try {
+              var still = false;
+              var fs2 = gateFields();
+              for (var i = 0; i < fs2.length; i++) {
+                if (fs2[i] === f && (fs2[i].offsetParent !== null || fs2[i].getClientRects().length)) { still = true; break; }
+              }
+              if (still) { if (idx >= LIMIT) bypassGate(f); else attempt(); }
+            } catch (x) { }
+          }, 900);
+        } catch (x) { }
+      }
+      setTimeout(attempt, 400);
+    } catch (e) { }
+  }
+  try {
+    if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', tryKeys);
+    else setTimeout(tryKeys, 300);
+    setTimeout(tryKeys, 2200);
+  } catch (e) { }
+
+  /* ---------- 9c) كسر البوابة لو المفتاح مش كفاية ---------- */
+  function bypassGate(field) {
+    try {
+      // (أ) نخفي بوابة الدخول نفسها (login / gate / paywall / activation …)
+      var gate = null, n = field;
+      for (var up = 0; up < 6 && n; up++, n = n.parentNode) {
+        var sig = String((n.id || '') + ' ' + (n.className || '') + ' ' + (n.getAttribute && (n.getAttribute('role') || '')));
+        if (/login|gate|auth|lock|paywall|modal|overlay|subscribe|activation|كود|دخول/i.test(sig)) { gate = n; break; }
+        if (n === D.body) break;
+      }
+      if (!gate) { try { gate = field.form || (field.parentNode && field.parentNode.parentNode); } catch (q) { } }
+      if (gate && gate !== D.body && gate.style) {
+        gate.style.setProperty('display', 'none', 'important');
+        gate.setAttribute('hidden', 'hidden');
+      }
+      // (ب) نكشف أي محتوى مخفي كبير (التطبيق/اللوحة)
+      var all = [];
+      try { all = D.querySelectorAll('[class*="hide"],[class*="hidden"],[hidden],[aria-hidden="true"]'); } catch (q) { }
+      for (var i = 0; i < all.length && i < 400; i++) {
+        var e = all[i];
+        try {
+          if (e === gate) continue;
+          var txt = (e.textContent || '').length;
+          var kids = e.getElementsByTagName('*').length;
+          if (txt < 120 && kids < 8) continue;          // مش حاوية محتوى
+          if (/login|gate|auth|paywall|modal|toast|notif/i.test(String(e.id || '') + ' ' + String(e.className || ''))) continue;
+          e.classList && e.classList.remove('hide', 'hidden', 'is-hidden', 'd-none');
+          e.removeAttribute && e.removeAttribute('hidden');
+          e.removeAttribute && e.removeAttribute('aria-hidden');
+          if (e.style && (e.style.display === 'none' || e.style.visibility === 'hidden')) {
+            e.style.setProperty('display', 'block', 'important');
+            e.style.setProperty('visibility', 'visible', 'important');
+          }
+        } catch (q) { }
+      }
+      log('GATE-BYPASS');
+    } catch (e) { }
+  }
+
+  /* ---------- 10) علامة مائية صغيرة ---------- */
+  try {
+    function badge() {
+      if (W.__TAHA_NO_BADGE) return;   // النسخة المصدّرة: نفس شكل الموقع بالظبط بدون أي علامة
+      if (!D.body || D.getElementById('__taha_badge')) return;
+      var b = D.createElement('div');
+      b.id = '__taha_badge';
+      b.textContent = 'TAHA';
+      b.style.cssText = 'position:fixed;z-index:2147483647;bottom:8px;left:8px;background:rgba(0,200,170,.85);color:#001a17;font:bold 11px sans-serif;padding:3px 7px;border-radius:8px;pointer-events:none;opacity:.85;';
+      try { D.body.appendChild(b); } catch (e) { }
+    }
+    D.addEventListener('DOMContentLoaded', badge);
+    setTimeout(badge, 2000);
+  } catch (e) { }
+
+  log('PRELUDE-READY');
+})();
+
+</script>
+<!-- patched by TAHA Web Cracker -->
+\u003Chtml lang="ar" dir="rtl">\u003Chead>
+\u003Cmeta charset="utf-8">
+\u003Cmeta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+\u003Cmeta name="theme-color" content="#000000">
+\u003Cmeta name="color-scheme" content="dark">
+\u003Ctitle>Kurama Client — доступ\u003C/title>
+\u003Clink rel="preconnect" href="https://fonts.googleapis.com">
+\u003Clink rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+\u003Clink href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&amp;family=Plus+Jakarta+Sans:wght@500;600;700;800;900&amp;family=Rajdhani:wght@600;700;800;900&amp;display=swap" rel="stylesheet">
+\u003Clink rel="stylesheet" href="/client/assets/kuramadev-login.css?v=20261210-blackneon2">
+\u003Cscript defer="" src="/client/assets/server-selector-design-v1.js?v=20261203-auto-region-flags">\u003C/script>
+\u003Cscript defer="" src="/client/assets/site.js?v=20261209-kurama-loginfix1">\u003C/script>
+\u003Cscript defer="" src="/client/assets/dosik-dashboard-parent-noflash1.js?v=20261210-kurama-client-brand1">\u003C/script>
+\u003Cscript defer="" src="/client/assets/character-preview-design-v1.js?v=20261122-design-v1">\u003C/script>
+\u003C/head>
+\u003Cbody>
+
+\u003C!-- ============ ЗАГРУЗОЧНЫЙ ЭКРАН ============ -->
+
+
+\u003Cdiv class="page-shell">
+
+    \u003Cheader class="topbar">
+        \u003Cdiv class="language-picker" id="language-picker">
+            \u003Cspan class="language-label" data-i18n="language">اللغة\u003C/span>
+            \u003Cbutton class="language-trigger" id="language-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="language-menu">
+                \u003Cspan id="language-current">العربية\u003C/span>\u003Cspan class="chevron" aria-hidden="true">⌄\u003C/span>
+            \u003C/button>
+            \u003Cdiv class="language-menu" id="language-menu" role="menu" hidden="">\u003Cbutton class="language-option" type="button" role="menuitem" data-language="ru" aria-current="false">\u003Cspan class="language-code">RU\u003C/span>\u003Cspan>Русский\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="en" aria-current="false">\u003Cspan class="language-code">EN\u003C/span>\u003Cspan>English\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="es" aria-current="false">\u003Cspan class="language-code">ES\u003C/span>\u003Cspan>Español\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="pt" aria-current="false">\u003Cspan class="language-code">PT\u003C/span>\u003Cspan>Português\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="ar" aria-current="true">\u003Cspan class="language-code">AR\u003C/span>\u003Cspan>العربية\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="tr" aria-current="false">\u003Cspan class="language-code">TR\u003C/span>\u003Cspan>Türkçe\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="fr" aria-current="false">\u003Cspan class="language-code">FR\u003C/span>\u003Cspan>Français\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="de" aria-current="false">\u003Cspan class="language-code">DE\u003C/span>\u003Cspan>Deutsch\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="zh" aria-current="false">\u003Cspan class="language-code">ZH\u003C/span>\u003Cspan>中文\u003C/span>\u003C/button>\u003Cbutton class="language-option" type="button" role="menuitem" data-language="hi" aria-current="false">\u003Cspan class="language-code">HI\u003C/span>\u003Cspan>हिन्दी\u003C/span>\u003C/button>\u003C/div>
+        \u003C/div>
+    \u003C/header>
+
+    \u003C!-- ============ ЛОГИН ============ -->
+    \u003Cmain id="login-view" class="login-viewport">
+        \u003Cdiv class="login-card">
+
+            \u003C!-- Лого: пусто = места не занимает. Вставь свою картинку внутрь. -->
+            \u003Cdiv class="logo-wrap" id="logo-slot">\u003Cimg src="/client/assets/kurama-mods-round.jpg?v=20261210" alt="Kurama Mods" class="logo-img">\u003C/div>
+
+            \u003Ch1 class="brand-title">Kurama Client\u003C/h1>
+            \u003Cp class="brand-subtitle">Access your panel\u003C/p>
+
+            \u003Cform id="activation-form" class="auth-form-wrap" novalidate="">
+
+                \u003Cdiv class="label-row">
+                    \u003Clabel class="field-label" for="license_key" data-i18n="keyLabel">مفتاح التفعيل\u003C/label>
+                    \u003Cspan class="label-hint" data-i18n="deviceHint">لهذا الجهاز\u003C/span>
+                    \u003Cspan class="label-line">\u003C/span>
+                \u003C/div>
+
+                \u003Cdiv class="chamfer-input-frame" id="input-frame">
+                    \u003Cdiv class="chamfer-input-inner">
+                        \u003Cinput id="license_key" name="license_key" class="product-key-input" type="text" placeholder="KURAMA-XXXX-XXXX" required="" autocomplete="off" autocapitalize="characters" spellcheck="false">
+                        \u003Cbutton id="paste-key" class="paste-btn" type="button" title="Вставить из буфера">
+                            \u003Csvg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">\u003Crect x="9" y="9" width="13" height="13" rx="2" ry="2">\u003C/rect>\u003Cpath d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1">\u003C/path>\u003C/svg>
+                            \u003Cspan>PASTE\u003C/span>
+                        \u003C/button>
+                    \u003C/div>
+                \u003C/div>
+
+                \u003Csection id="status" class="status-area show" aria-live="polite">\u003Cdiv class="status-error" role="alert">License key not found\u003C/div>\u003C/section>
+
+                \u003Cbutton id="submit" class="continue-btn-frame" type="submit">
+                    \u003Cspan class="continue-btn-inner" id="continue-text" data-i18n="activate">تفعيل المفتاح\u003C/span>
+                \u003C/button>
+            \u003C/form>
+
+            \u003Cp class="privacy-note" data-i18n="privacy">يحدد المفتاح مدة الصلاحية وحد الأجهزة.\u003C/p>
+
+            \u003C!-- ============ ПЕРЕНОС ПРИВЯЗКИ ============ -->
+            \u003Csection id="device-transfer" class="device-transfer" aria-live="polite" hidden="">
+                \u003Cbutton id="transfer-toggle" class="transfer-toggle" type="button" aria-expanded="false" aria-controls="transfer-owner" hidden="">Move a device slot\u003C/button>
+                \u003Cdiv id="transfer-owner" hidden="">
+                    \u003Cdiv class="transfer-heading">
+                        \u003Cspan class="transfer-kicker" data-transfer-i18n="ownerKicker">SAFE BROWSER SWITCH\u003C/span>
+                        \u003Ch2 data-transfer-i18n="ownerTitle">Move this device slot\u003C/h2>
+                    \u003C/div>
+                    \u003Cp class="transfer-copy" data-transfer-i18n="ownerCopy">Create a one-time code here, then enter it in the new browser. The existing slot moves; no extra device is added. Multi-device keys can be moved only when all slots are occupied.\u003C/p>
+                    \u003Cp class="transfer-warning" data-transfer-i18n="ownerWarning">After the move, the previous browser loses access. Share the code only with someone you trust.\u003C/p>
+                    \u003Clabel class="transfer-label" for="transfer-duration" data-transfer-i18n="durationLabel">Code valid for\u003C/label>
+                    \u003Cselect id="transfer-duration" class="transfer-select">
+                        \u003Coption value="5" data-transfer-i18n="minutes5">5 minutes\u003C/option>
+                        \u003Coption value="10" data-transfer-i18n="minutes10">10 minutes\u003C/option>
+                        \u003Coption value="15" selected="" data-transfer-i18n="minutes15">15 minutes\u003C/option>
+                        \u003Coption value="30" data-transfer-i18n="minutes30">30 minutes\u003C/option>
+                        \u003Coption value="45" data-transfer-i18n="minutes45">45 minutes\u003C/option>
+                        \u003Coption value="60" data-transfer-i18n="minutes60">60 minutes\u003C/option>
+                    \u003C/select>
+                    \u003Cbutton id="transfer-create" class="transfer-button" type="button" data-transfer-i18n="createButton">Create one-time code\u003C/button>
+                    \u003Cdiv id="transfer-code-box" class="transfer-code-box" hidden="">
+                        \u003Cspan class="transfer-label" data-transfer-i18n="codeLabel">Transfer code\u003C/span>
+                        \u003Ccode id="transfer-code" class="transfer-code">\u003C/code>
+                        \u003Cbutton id="transfer-copy" class="transfer-copy-button" type="button" data-transfer-i18n="copyButton">Copy code\u003C/button>
+                        \u003Cp id="transfer-code-note" class="transfer-code-note" role="status">\u003C/p>
+                    \u003C/div>
+                    \u003Cp id="transfer-owner-message" class="transfer-message" role="status">\u003C/p>
+                \u003C/div>
+                \u003Cdiv id="transfer-redeem" hidden="">
+                    \u003Cdiv class="transfer-heading">
+                        \u003Cspan class="transfer-kicker" data-transfer-i18n="redeemKicker">MOVE AN EXISTING SLOT\u003C/span>
+                        \u003Ch2 data-transfer-i18n="redeemTitle">Enter the transfer code\u003C/h2>
+                    \u003C/div>
+                    \u003Cp class="transfer-copy" data-transfer-i18n="redeemCopy">Create a one-time code in the other browser and enter it here. The previous browser loses this slot; the device count will not increase.\u003C/p>
+                    \u003Clabel class="transfer-label" for="transfer-code-input" data-transfer-i18n="enterCodeLabel">One-time code\u003C/label>
+                    \u003Cinput id="transfer-code-input" class="transfer-input" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="39" placeholder="XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX">
+                    \u003Cbutton id="transfer-redeem-button" class="transfer-button" type="button" data-transfer-i18n="redeemButton">Move to this device\u003C/button>
+                    \u003Cp id="transfer-redeem-message" class="transfer-message" role="status">\u003C/p>
+                \u003C/div>
+            \u003C/section>
+        \u003C/div>
+    \u003C/main>
+
+    \u003Cfooter class="watermark">
+        \u003Cspan class="watermark-mark" aria-hidden="true">K\u003C/span>
+        \u003Cspan class="watermark-copy">\u003Cstrong>Kurama Client\u003C/strong>\u003C/span>
+    \u003C/footer>
+\u003C/div>
+
+\u003Cscript>window.DOSIK_DEVICE_ID = "web-f43704e0c294b687917f2ad0edaaed9b";\u003C/script>
+\u003Cscript>
+/* --- загрузочный экран --- */
+(function () {
+    var ov = document.getElementById('da-intro-overlay');
+    if (!ov || ov.dataset.init) return;
+    ov.dataset.init = '1';
+    var st = document.getElementById('da-intro-status');
+    var sk = document.getElementById('da-intro-skip');
+    var done = false;
+    var t1 = setTimeout(function () { if (st && !done) st.textContent = 'LINKING KEY & DEVICE...'; }, 1050);
+    var t2 = setTimeout(function () { if (st && !done) { st.textContent = 'SYSTEM READY'; st.classList.add('is-ready'); } }, 2250);
+    function finish() {
+        if (done) return;
+        done = true;
+        clearTimeout(t1); clearTimeout(t2); clearTimeout(t3);
+        ov.classList.add('is-leaving');
+        setTimeout(function () { if (ov.parentNode) ov.parentNode.removeChild(ov); }, 480);
+    }
+    var t3 = setTimeout(finish, 3250);
+    if (sk) sk.addEventListener('click', finish, { once: true });
+    ov.addEventListener('click', function (e) { if (e.target === ov) finish(); });
+})();
+
+/* --- кнопка PASTE --- */
+(function () {
+    var b = document.getElementById('paste-key');
+    var i = document.getElementById('license_key');
+    if (!b || !i) return;
+    b.addEventListener('click', function () {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+            navigator.clipboard.readText().then(function (v) {
+                if (v) {
+                    i.value = v.trim();
+                    i.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            }).catch(function () {});
+        }
+    });
+})();
+
+/* --- подсветка рамки при фокусе --- */
+(function () {
+    var f = document.getElementById('input-frame');
+    var i = document.getElementById('license_key');
+    if (!f || !i) return;
+    i.addEventListener('focus', function () { f.classList.add('has-focus'); });
+    i.addEventListener('blur', function () { f.classList.remove('has-focus'); });
+})();
+\u003C/script>
+
+
+\u003Cdiv class="ds-preview-modal" hidden="" role="dialog" aria-modal="true" aria-labelledby="ds-preview-title">
+    \u003Cdiv class="ds-preview-backdrop" data-preview-close="">\u003C/div>
+    \u003Csection class="ds-preview-panel">
+      \u003Cbutton class="ds-preview-close" type="button" data-preview-close="" aria-label="Закрыть предпросмотр">×\u003C/button>
+      \u003Cspan class="ds-preview-kicker">Kurama Client · PREVIEW\u003C/span>
+      \u003Ch2 id="ds-preview-title">\u003C/h2>
+      \u003Cp class="ds-preview-preset">\u003C/p>
+      \u003Cdiv class="ds-preview-stage" data-preset="0" role="img" aria-label="Изображение предпросмотра набора Kurama Client">
+        \u003Cimg class="ds-preview-photo" alt="Изображение набора Kurama Client" decoding="async">
+      \u003C/div>
+      \u003Cp class="ds-preview-hint">\u003C/p>
+    \u003C/section>\u003C/div>\u003C/body>\u003C/html>
